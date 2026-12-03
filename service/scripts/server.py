@@ -1450,6 +1450,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = urlparse(self.path).path
+        # The browser UI is public; API operations remain protected by the
+        # optional bearer token below. The UI sends that token with each API call.
+        if path in ("/", "/index.html"):
+            ui_path = Path(__file__).resolve().parent / "web" / "index.html"
+            try:
+                data = ui_path.read_bytes()
+            except OSError:
+                self._respond(HTTPStatus.NOT_FOUND, {"ok": False, "error": "web interface not installed"})
+                return
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if not self._authorized():
             self._respond(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "unauthorized"})
             return
