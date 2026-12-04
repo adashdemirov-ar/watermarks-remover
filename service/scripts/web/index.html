@@ -72,7 +72,7 @@ async function getFreeAiPipeline(){
     env.useBrowserCache=true;
     try{env.backends.onnx.wasm.numThreads=1;}catch(_e){}
     freeAiPipeline=await pipeline('text-classification',FREE_AI_MODEL,{
-      dtype:'q4', device:'wasm',
+      dtype:'q4', device:'wasm', subfolder:'q4',
       progress_callback:(p)=>{
         if(p && typeof p.progress==='number'){
           aiStatus('Model yüklənir…','','Yüklənmə: '+Math.round(p.progress)+'%');
