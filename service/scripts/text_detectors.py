@@ -40,6 +40,8 @@ import os
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
@@ -359,6 +361,111 @@ class ClaudeTextDetector:
                 "set WATERMARKS_CLAUDE_API_KEY and implement ClaudeTextDetector."
             ),
         }
+
+
+# ---------------------------------------------------------------------------
+# GPTZero AI-writing detector (hosted API; key stays server-side)
+# ---------------------------------------------------------------------------
+
+
+class GPTZeroTextDetector:
+    """AI-writing probability via GPTZero's hosted multilingual API.
+
+    This is a paid/credit-metered third-party API. It is intentionally invoked
+    only by the interactive /detect endpoint, not by rewrite/clean pipelines.
+    GPTZero documents automatic language detection and multilingual routing
+    for non-English text; it does not publish a validated Azerbaijani-specific
+    accuracy figure, so callers must not treat the result as proof of authorship.
+    """
+
+    name = "gptzero"
+    endpoint = "https://api.gptzero.me/v2/predict/text"
+    timeout = 60.0
+    max_chars = 150_000
+
+    def available(self) -> bool:
+        return bool(os.environ.get("GPTZERO_API_KEY", "").strip())
+
+    def detect(self, text: str) -> dict[str, Any]:
+        report: dict[str, Any] = {
+            "detector": self.name,
+            "vendor": "GPTZero",
+            "available": False,
+            "method": "hosted multilingual AI-text classification API",
+        }
+        key = os.environ.get("GPTZERO_API_KEY", "").strip()
+        if not key:
+            report["error"] = "GPTZERO_API_KEY is not configured on the server"
+            return report
+        text = text.strip()
+        if not text:
+            report["error"] = "no text supplied"
+            return report
+        if len(text) > self.max_chars:
+            report["error"] = (
+                f"text is longer than the API plan limit ({self.max_chars:,} characters); "
+                "split the document and scan its parts separately"
+            )
+            return report
+
+        payload = json.dumps({"document": text}, ensure_ascii=False).encode("utf-8")
+        request = urllib.request.Request(
+            self.endpoint,
+            data=payload,
+            headers={"Content-Type": "application/json", "x-api-key": key},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                result = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            # Never include request headers or the API key in error output.
+            try:
+                detail = exc.read(1200).decode("utf-8", errors="replace")
+                detail_obj = json.loads(detail)
+                detail = str(detail_obj.get("error") or detail_obj.get("message") or detail)
+            except Exception:
+                detail = ""
+            report["error"] = f"GPTZero API returned HTTP {exc.code}"
+            if detail:
+                report["provider_message"] = detail[:500]
+            return report
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            report["error"] = f"GPTZero API connection failed: {exc.__class__.__name__}"
+            return report
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            report["error"] = f"GPTZero returned an invalid response: {exc.__class__.__name__}"
+            return report
+
+        documents = result.get("documents") if isinstance(result, dict) else None
+        if not isinstance(documents, list) or not documents or not isinstance(documents[0], dict):
+            report["error"] = "GPTZero response did not contain a document result"
+            return report
+        document = documents[0]
+        report.update({
+            "available": True,
+            "predicted_class": document.get("predicted_class"),
+            "class_probabilities": document.get("class_probabilities"),
+            "confidence_category": document.get("confidence_category"),
+            "result_message": document.get("result_message"),
+            "model_version": result.get("version"),
+            "note": (
+                "Statistical screening only, not proof of authorship. GPTZero routes "
+                "non-English text to its multilingual model; Azerbaijani-specific "
+                "validation is not publicly documented."
+            ),
+        })
+        # Include optional sentence/paragraph fields only when the provider returns them.
+        optional_fields = (
+            "sentences",
+            "paragraphs",
+            "average_generated_prob",
+            "completely_generated_prob",
+        )
+        for field in optional_fields:
+            if field in document:
+                report[field] = document[field]
+        return report
 
 
 # ---------------------------------------------------------------------------

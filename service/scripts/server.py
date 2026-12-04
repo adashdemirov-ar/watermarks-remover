@@ -79,7 +79,12 @@ from container_meta import (
 from format_dispatch import classify_bytes
 from image_meta import clean_image, inspect_image, run_synthid_score, synthid_is_watermarked
 from score_stylometry import score_text_stylometry
-from text_detectors import detector_status, run_all_text_detectors, run_text_detectors
+from text_detectors import (
+    GPTZeroTextDetector,
+    detector_status,
+    run_all_text_detectors,
+    run_text_detectors,
+)
 from text_unicode import clean_text, inspect_text
 from text_watermark import (
     generate_watermark_text,
@@ -215,7 +220,7 @@ def capabilities() -> dict[str, Any]:
             "synthid_http": bool(os.environ.get("WATERMARKS_SYNTHID_SCORER_URL")),
             "stylometry": True,
         },
-        "text_detectors": detector_status(),
+        "text_detectors": {**detector_status(), "gptzero": GPTZeroTextDetector().available()},
         "text_generators": {
             "synthid_http": bool(os.environ.get("WATERMARKS_SYNTHID_TEXT_URL")),
             "markllm": bool(os.environ.get("MARKLLM_DIR")),
@@ -1187,6 +1192,9 @@ def _detect_payload(data: bytes, name: str) -> dict[str, Any]:
                 )
             raw_text = data.decode("utf-8", errors="surrogateescape")
             detections: list[dict[str, Any]] = run_all_text_detectors(raw_text)
+            # Paid AI-writing API: called only for an explicit /detect request.
+            # It is not invoked by routine inspect/clean/rewrite operations.
+            detections.append(GPTZeroTextDetector().detect(raw_text))
             s_rep = score_text_stylometry(raw_text, path=name or "<text>")
             detections.append({"detector": "stylometry", "available": True, **s_rep.to_dict()})
             return {"ok": True, "kind": kind, "detections": detections}
