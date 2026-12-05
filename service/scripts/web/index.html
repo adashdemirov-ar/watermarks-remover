@@ -16,7 +16,7 @@
 <div class="drop" id="drop"><div class="fileicon">⇧</div><strong>Faylı bura sürükləyib buraxın</strong><div class="muted">və ya kompüterdən fayl seçin</div><label class="choose">Fayl seç<input id="file" type="file"></label><div class="muted" style="margin-top:12px">Word, PDF, Excel, PowerPoint, şəkil, audio, video və mətn faylları</div></div>
 <div class="fileline" id="fileline" hidden><div><div class="filename" id="filename"></div><div class="filesize" id="filesize"></div></div><button class="btn secondary" id="remove" type="button">Sil</button></div>
 <div class="actions"><button class="btn secondary" id="inspect" disabled>Faylı yoxla</button><button class="btn primary" id="clean" disabled>Təmizlə və yüklə</button></div>
-<div class="textcheck"><strong>Mətnin yoxlanması</strong><div class="muted">Mətni aşağıya yapışdırın. Eyni mətnlə iki ayrı yoxlama apara bilərsiniz.</div><textarea id="textinput" placeholder="Yoxlanılacaq mətni bura daxil edin…"></textarea><div class="actions"><button class="btn secondary" id="detecttext" type="button">Su nişanını yoxla</button><button class="btn primary" id="aiLocalDetect" type="button">Pulsuz AI mətn analizi</button></div><div class="ai-options"><label for="aiLanguage">Mətnin dili</label><select id="aiLanguage"><option value="en">İngilis dili — model üzrə sınaqdan keçirilib</option><option value="az">Azərbaycan dili — eksperimental</option></select></div><div class="ai-note">AI analizi brauzerdə aparılır; mətn serverə göndərilmir. İki modelin faylları ilk istifadədə birlikdə təxminən 400 MB yüklənə bilər. Azərbaycan dili üzrə nəticələr təsdiqlənməyib.</div><div class="ai-result" id="aiLocalResult" hidden><div class="status" id="aiLocalStatus"></div><div class="muted" id="aiLocalSummary"></div><pre id="aiLocalDetails" hidden></pre></div></div>
+<div class="textcheck"><strong>Mətnin yoxlanması</strong><div class="muted">Mətni aşağıya yapışdırın. Eyni mətnlə iki ayrı yoxlama apara bilərsiniz.</div><textarea id="textinput" placeholder="Yoxlanılacaq mətni bura daxil edin…"></textarea><div class="actions"><button class="btn secondary" id="detecttext" type="button">Su nişanını yoxla</button><button class="btn primary" id="aiLocalDetect" type="button">Pulsuz AI mətn analizi</button></div><div class="ai-options"><label for="aiLanguage">Mətnin dili</label><select id="aiLanguage"><option value="en">İngilis dili — model üzrə sınaqdan keçirilib</option><option value="az">Azərbaycan dili — eksperimental</option></select></div><div class="ai-note">GPTTrace Ettin-150M v5e modelinin müəllifi Andrew Nakasdır; model CC BY-SA 4.0 lisenziyası ilə yayımlanır. <a href="https://huggingface.co/nakas/gpttrace-ettin150-text-v5e" target="_blank" rel="noopener">Model kartı</a>.</div><div class="ai-note">AI analizi brauzerdə aparılır; mətn serverə göndərilmir. Üç modelin faylları ilk istifadədə birlikdə təxminən 550 MB yüklənə bilər. GPTTrace üçün 150 sözdən qısa mətnlər etibarlı sayılmır. Azərbaycan dili üzrə nəticələr təsdiqlənməyib.</div><div class="ai-result" id="aiLocalResult" hidden><div class="status" id="aiLocalStatus"></div><div class="muted" id="aiLocalSummary"></div><pre id="aiLocalDetails" hidden></pre></div></div>
 <div class="result" id="result" hidden><div class="status" id="status"></div><div class="muted" id="summary"></div><a class="download" id="download" hidden>↓ Təmizlənmiş faylı yüklə</a><pre id="report" hidden></pre></div>
 <details class="settings"><summary>Əlavə parametrlər</summary><label class="muted" for="apikey">API açarı (yalnız server tələb edirsə)</label><input id="apikey" type="password" autocomplete="off" placeholder="Bearer API key"></details>
 <div class="note">Qeyd: yoxlama nəticələri faylda aşkar olunan texniki göstəriciləri əks etdirir; təkbaşına müəlliflik və ya AI istifadəsinin sübutu deyil.</div>
@@ -43,9 +43,11 @@ $('detecttext').addEventListener('click',runTextDetection);
 // Two independent browser-side AI-text detectors. Text is never sent to the app server.
 const FREE_AI_MODEL_1='mujian2026/multilingual-ai-text-detector';
 const FREE_AI_MODEL_2='onnx-community/tmr-ai-text-detector-ONNX';
+const FREE_AI_MODEL_3='nakas/gpttrace-ettin150-text-v5e';
 let transformersRuntime=null;
 let freeAiPipeline1=null, freeAiLoadPromise1=null;
 let freeAiPipeline2=null, freeAiLoadPromise2=null;
+let freeAiPipeline3=null, freeAiLoadPromise3=null;
 let defaultRemotePathTemplate=null;
 
 function aiStatus(title,kind,summary,details){
@@ -125,6 +127,87 @@ async function getSecondAiPipeline(){
   })();
   try{return await freeAiLoadPromise2;}catch(e){freeAiLoadPromise2=null;throw e;}
 }
+
+function normalizeForGPTTrace(text){
+  // GPTTrace model card requires removal of zero-width characters and
+  // normalization of common Cyrillic/Greek look-alike letters before tokenization.
+  const homoglyphs={
+    'а':'a','е':'e','о':'o','р':'p','с':'c','у':'y','х':'x','і':'i','ј':'j','ѕ':'s',
+    'А':'A','В':'B','Е':'E','К':'K','М':'M','Н':'H','О':'O','Р':'P','С':'C','Т':'T','Х':'X','І':'I','Ј':'J','Ѕ':'S',
+    'α':'a','ο':'o','ρ':'p','ε':'e','ι':'i','κ':'k','ν':'v','τ':'t','χ':'x',
+    'Α':'A','Β':'B','Ε':'E','Ζ':'Z','Η':'H','Ι':'I','Κ':'K','Μ':'M','Ν':'N','Ο':'O','Ρ':'P','Τ':'T','Υ':'Y','Χ':'X'
+  };
+  return String(text).normalize('NFKC')
+    .replace(/[\u200B-\u200D\uFEFF\u00AD\u2060\u180E]/g,'')
+    .replace(/[аеорсухіјѕАВЕКМНОРСТХІЈЅαορεικντχΑΒΕΖΗΙΚΜΝΟΡΤΥΧ]/g,ch=>homoglyphs[ch]||ch);
+}
+function splitForGPTTrace(text,targetWords=220){
+  const words=text.trim().split(/\s+/).filter(Boolean);
+  if(words.length===0)return [];
+  let count=Math.max(1,Math.ceil(words.length/targetWords));
+  while(count>1 && Math.floor(words.length/count)<150)count--;
+  const chunks=[];
+  const base=Math.floor(words.length/count), extra=words.length%count;
+  let offset=0;
+  for(let i=0;i<count;i++){
+    const size=base+(i<extra?1:0);
+    chunks.push(words.slice(offset,offset+size).join(' '));
+    offset+=size;
+  }
+  return chunks;
+}
+async function getThirdAiPipeline(){
+  if(freeAiPipeline3)return freeAiPipeline3;
+  if(freeAiLoadPromise3)return freeAiLoadPromise3;
+  freeAiLoadPromise3=(async()=>{
+    aiStatus('Üçüncü model yüklənir…','','GPTTrace Ettin-150M modelinin ONNX faylı təxminən 151 MB-dır. İlk yükləmədə gözləyin.');
+    const {pipeline,env}=await getTransformersRuntime();
+    // The model card documents the default Transformers.js text-classification
+    // pipeline. Do not force q4: this repository provides the int8 model_quantized.onnx.
+    freeAiPipeline3=await pipeline('text-classification',FREE_AI_MODEL_3,{
+      device:'wasm',
+      progress_callback:p=>{
+        if(p && typeof p.progress==='number')
+          aiStatus('Üçüncü model yüklənir…','','Yüklənmə: '+Math.round(p.progress)+'%');
+      }
+    });
+    return freeAiPipeline3;
+  })();
+  try{return await freeAiLoadPromise3;}catch(e){freeAiLoadPromise3=null;throw e;}
+}
+async function scoreWithGPTTrace(detector,textChunks){
+  const scores=[];
+  const id2label=detector.model?.config?.id2label||{};
+  for(let i=0;i<textChunks.length;i++){
+    aiStatus('GPTTrace təhlil edir…','','Hissə '+(i+1)+' / '+textChunks.length+' təhlil edilir…');
+    const raw=await detector(normalizeForGPTTrace(textChunks[i]),{top_k:null});
+    const list=Array.isArray(raw?.[0])?raw[0]:raw;
+    if(!Array.isArray(list) || list.length<2)
+      throw new Error('GPTTrace iki sinif üzrə nəticə qaytarmadı.');
+    let aiItem=null,humanItem=null;
+    for(const item of list){
+      const label=String(item.label||'').toLowerCase();
+      const mapped=String(id2label[label.match(/label_(\d+)/)?.[1]||'']||'').toLowerCase();
+      const combined=label+' '+mapped;
+      if(combined.includes('machine')||combined.includes('artificial')||combined.includes('generated')||combined==='ai'||combined.includes(' ai ')){
+        aiItem=item;
+      }else if(combined.includes('human')){
+        humanItem=item;
+      }else if(label==='label_1'){
+        aiItem=item;
+      }else if(label==='label_0'){
+        humanItem=item;
+      }
+    }
+    if(!aiItem || !humanItem || typeof aiItem.score!=='number')
+      throw new Error('GPTTrace sinif etiketləri tanınmadı: '+list.map(x=>x.label).join(', '));
+    const chars=textChunks[i].length;
+    scores.push({aiScore:aiItem.score,chars,aiLabel:aiItem.label,humanLabel:humanItem.label});
+  }
+  const total=scores.reduce((a,x)=>a+x.chars,0);
+  const mean=scores.reduce((a,x)=>a+x.aiScore*x.chars,0)/total;
+  return {model:FREE_AI_MODEL_3,ai_like_score:Math.round(mean*100),raw_score:mean,chunks:scores};
+}
 async function scoreWithModel(detector,chunks,modelName,progressLabel){
   const scores=[];
   for(let i=0;i<chunks.length;i++){
@@ -152,7 +235,7 @@ async function scoreWithModel(detector,chunks,modelName,progressLabel){
 async function runFreeAiDetection(){
   const text=$('textinput').value.trim();
   if(!text){aiStatus('Mətn daxil edilməyib','err','Əvvəlcə yuxarıdakı sahəyə mətn daxil edin.');return;}
-  if(text.length<350){aiStatus('Mətn çox qısadır','err','Daha mənalı ilkin qiymətləndirmə üçün ən azı 350 simvol, yaxşısı 1000+ simvol daxil edin.');return;}
+  if(text.length<350){aiStatus('Mətn çox qısadır','err','İlkin yoxlama üçün ən azı 350 simvol daxil edin. Daha uzun mətn daha münasibdir.');return;}
   const lang=$('aiLanguage').value;
   const btn=$('aiLocalDetect');btn.disabled=true;
   try{
@@ -161,30 +244,41 @@ async function runFreeAiDetection(){
     const firstResult=await scoreWithModel(first,chunks,FREE_AI_MODEL_1,'Birinci model');
     const second=await getSecondAiPipeline();
     const secondResult=await scoreWithModel(second,chunks,FREE_AI_MODEL_2,'İkinci model');
-    const difference=Math.abs(firstResult.ai_like_score-secondResult.ai_like_score);
+    const third=await getThirdAiPipeline();
+    const gptChunks=splitForGPTTrace(text);
+    const thirdResult=await scoreWithGPTTrace(third,gptChunks);
+    const values=[firstResult.ai_like_score,secondResult.ai_like_score,thirdResult.ai_like_score];
+    const spread=Math.max(...values)-Math.min(...values);
     let verdict,kind;
-    if(difference>=25){
+    if(spread>=25){
       verdict='Modellər arasında fikir ayrılığı var';kind='err';
-    }else if(firstResult.ai_like_score>=65 && secondResult.ai_like_score>=65){
-      verdict='Hər iki model AI mətninə uyğun siqnal verir';kind='err';
-    }else if(firstResult.ai_like_score<=35 && secondResult.ai_like_score<=35){
-      verdict='Hər iki model insan yazısına uyğun siqnal verir';kind='ok';
+    }else if(values.every(v=>v>=65)){
+      verdict='Üç model də AI mətninə uyğun siqnal verir';kind='err';
+    }else if(values.every(v=>v<=35)){
+      verdict='Üç model də insan yazısına uyğun siqnal verir';kind='ok';
     }else{
       verdict='Nəticə qeyri-müəyyəndir';kind='';
     }
+    const wordCount=text.split(/\s+/).filter(Boolean).length;
+    const shortWarning=wordCount<150
+      ? ' Diqqət: GPTTrace sənədlərinə görə 150 sözdən qısa mətnlər etibarlı qiymətləndirilmir.'
+      : '';
     const warning=lang==='az'
-      ? 'Hər iki model əsasən ingilis dili üçün nəzərdə tutulub. Azərbaycan dili nəticələri etibarlı hesab edilə bilməz.'
-      : 'Hər iki model ingilis dili üçün nəzərdə tutulub. Faizlər model siqnallarıdır, kalibrlənmiş müəlliflik ehtimalı deyil.';
-    const summary='Model 1 (Multilingual detector): '+firstResult.ai_like_score+'% · Model 2 (TMR): '+secondResult.ai_like_score+'% · Fərq: '+difference+' faiz bəndi. '+warning;
+      ? 'Üç model də əsasən ingilis dili üçün nəzərdə tutulub. Azərbaycan dili nəticələri təsdiqlənməyib.'
+      : 'Faizlər model siqnallarıdır, kalibrlənmiş müəlliflik ehtimalı və ya müəlliflik sübutu deyil.';
+    const summary='Model 1 (Multilingual): '+firstResult.ai_like_score+'% · Model 2 (TMR): '+secondResult.ai_like_score+'% · Model 3 (GPTTrace Ettin-150M): '+thirdResult.ai_like_score+'% · Ən böyük fərq: '+spread+' faiz bəndi. '+warning+shortWarning;
     aiStatus(verdict,kind,summary,{
       language:lang,
+      word_count:wordCount,
       first_model:firstResult,
       second_model:secondResult,
-      difference_percentage_points:difference,
+      third_model:thirdResult,
+      score_spread_percentage_points:spread,
       combined_verdict:verdict,
       calibrated_probability:false,
       privacy:'Mətn yalnız brauzerdə təhlil olunur; mətnin özü tətbiqin API serverinə göndərilmir.',
-      limitations:'Model nəticələri müəllifliyi sübut etmir. TMR modelinin dəqiqliyi onun RAID sınaq toplusunda göstərilən nəticələrə əsaslanır; bu nəticələr bütün janr və mətnlərə zəmanət vermir.'
+      attribution:'GPTTrace Ettin-150M v5e by Andrew Nakas; model licence CC BY-SA 4.0. Integrated through Transformers.js. Model source: https://huggingface.co/nakas/gpttrace-ettin150-text-v5e',
+      limitations:'GPTTrace model kartında RAID üzrə TPR@5%FPR 99.80% göstərilir, lakin MAGE paraphrase sınağında AUROC 0.756-dır. 150 sözdən qısa mətnlər etibarlı sayılmır. Bu benchmark nəticələri konkret mətnin müəllifliyinə zəmanət vermir.'
     });
   }catch(e){
     aiStatus('AI analizi baş tutmadı','err',e.message+' İnternet bağlantısını yoxlayıb yenidən cəhd edin.');
