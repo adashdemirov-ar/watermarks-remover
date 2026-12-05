@@ -16,7 +16,7 @@
 <div class="drop" id="drop"><div class="fileicon">⇧</div><strong>Faylı bura sürükləyib buraxın</strong><div class="muted">və ya kompüterdən fayl seçin</div><label class="choose">Fayl seç<input id="file" type="file"></label><div class="muted" style="margin-top:12px">Word, PDF, Excel, PowerPoint, şəkil, audio, video və mətn faylları</div></div>
 <div class="fileline" id="fileline" hidden><div><div class="filename" id="filename"></div><div class="filesize" id="filesize"></div></div><button class="btn secondary" id="remove" type="button">Sil</button></div>
 <div class="actions"><button class="btn secondary" id="inspect" disabled>Faylı yoxla</button><button class="btn primary" id="clean" disabled>Təmizlə və yüklə</button></div>
-<div class="textcheck"><strong>Mətnin yoxlanması</strong><div class="muted">Mətni aşağıya yapışdırın. Eyni mətnlə iki ayrı yoxlama apara bilərsiniz.</div><textarea id="textinput" placeholder="Yoxlanılacaq mətni bura daxil edin…"></textarea><div class="actions"><button class="btn secondary" id="detecttext" type="button">Su nişanını yoxla</button><button class="btn primary" id="aiLocalDetect" type="button">Pulsuz AI mətn analizi</button></div><div class="ai-options"><label for="aiLanguage">Mətnin dili</label><select id="aiLanguage"><option value="en">İngilis dili — model üzrə sınaqdan keçirilib</option><option value="az">Azərbaycan dili — eksperimental</option></select></div><div class="ai-note">AI analizi brauzerdə aparılır; mətn serverə göndərilmir. İlk istifadədə model faylları təxminən 180 MB yüklənir. Azərbaycan dili üzrə nəticə təsdiqlənməyib.</div><div class="ai-result" id="aiLocalResult" hidden><div class="status" id="aiLocalStatus"></div><div class="muted" id="aiLocalSummary"></div><pre id="aiLocalDetails" hidden></pre></div></div>
+<div class="textcheck"><strong>Mətnin yoxlanması</strong><div class="muted">Mətni aşağıya yapışdırın. Eyni mətnlə iki ayrı yoxlama apara bilərsiniz.</div><textarea id="textinput" placeholder="Yoxlanılacaq mətni bura daxil edin…"></textarea><div class="actions"><button class="btn secondary" id="detecttext" type="button">Su nişanını yoxla</button><button class="btn primary" id="aiLocalDetect" type="button">Pulsuz AI mətn analizi</button></div><div class="ai-options"><label for="aiLanguage">Mətnin dili</label><select id="aiLanguage"><option value="en">İngilis dili — model üzrə sınaqdan keçirilib</option><option value="az">Azərbaycan dili — eksperimental</option></select></div><div class="ai-note">AI analizi brauzerdə aparılır; mətn serverə göndərilmir. İki modelin faylları ilk istifadədə birlikdə təxminən 400 MB yüklənə bilər. Azərbaycan dili üzrə nəticələr təsdiqlənməyib.</div><div class="ai-result" id="aiLocalResult" hidden><div class="status" id="aiLocalStatus"></div><div class="muted" id="aiLocalSummary"></div><pre id="aiLocalDetails" hidden></pre></div></div>
 <div class="result" id="result" hidden><div class="status" id="status"></div><div class="muted" id="summary"></div><a class="download" id="download" hidden>↓ Təmizlənmiş faylı yüklə</a><pre id="report" hidden></pre></div>
 <details class="settings"><summary>Əlavə parametrlər</summary><label class="muted" for="apikey">API açarı (yalnız server tələb edirsə)</label><input id="apikey" type="password" autocomplete="off" placeholder="Bearer API key"></details>
 <div class="note">Qeyd: yoxlama nəticələri faylda aşkar olunan texniki göstəriciləri əks etdirir; təkbaşına müəlliflik və ya AI istifadəsinin sübutu deyil.</div>
@@ -40,9 +40,14 @@ $('inspect').addEventListener('click',()=>run('inspect'));$('clean').addEventLis
 async function runTextDetection(){const text=$('textinput').value.trim();if(!text){show('Mətn daxil edilməyib','err','Yoxlamaq üçün əvvəlcə mətn yazın.');return}const b=new Blob([text],{type:'text/plain;charset=utf-8'});try{$('detecttext').disabled=true;show('Mətn yoxlanılır…','','Detektorların cavabı gözlənilir.');const payload={file:await base64(b),name:'input.txt'};const response=await fetch('/detect',{method:'POST',headers:headers(),body:JSON.stringify(payload)});const data=await response.json().catch(()=>({ok:false,error:'Serverdən düzgün cavab alınmadı'}));if(!response.ok||data.ok===false)throw new Error(data.error||('HTTP '+response.status));const available=(data.detections||[]).filter(x=>x.available);const unavailable=(data.detections||[]).filter(x=>!x.available);show('Yoxlama tamamlandı','ok','İşlək detektor: '+available.length+' · Aktiv olmayan: '+unavailable.length+' · Nəticələri aşağıda yoxlayın.',data)}catch(e){show('Yoxlama alınmadı','err',e.message,{error:e.message})}finally{$('detecttext').disabled=false}}
 $('detecttext').addEventListener('click',runTextDetection);
 
-// Free, browser-side AI-text screening. No API key and no text upload.
-const FREE_AI_MODEL='mujian2026/multilingual-ai-text-detector';
-let freeAiPipeline=null, freeAiLoadPromise=null;
+// Two independent browser-side AI-text detectors. Text is never sent to the app server.
+const FREE_AI_MODEL_1='mujian2026/multilingual-ai-text-detector';
+const FREE_AI_MODEL_2='onnx-community/tmr-ai-text-detector-ONNX';
+let transformersRuntime=null;
+let freeAiPipeline1=null, freeAiLoadPromise1=null;
+let freeAiPipeline2=null, freeAiLoadPromise2=null;
+let defaultRemotePathTemplate=null;
+
 function aiStatus(title,kind,summary,details){
   $('aiLocalResult').hidden=false;
   $('aiLocalStatus').textContent=title;
@@ -51,7 +56,7 @@ function aiStatus(title,kind,summary,details){
   $('aiLocalDetails').hidden=!details;
   $('aiLocalDetails').textContent=details?JSON.stringify(details,null,2):'';
 }
-function splitForModel(text,maxChars=900){
+function splitForModel(text,maxChars=850){
   const words=text.replace(/\s+/g,' ').trim().split(' '), chunks=[];
   let part='';
   for(const word of words){
@@ -62,34 +67,87 @@ function splitForModel(text,maxChars=900){
   if(part)chunks.push(part);
   return chunks;
 }
-async function getFreeAiPipeline(){
-  if(freeAiPipeline)return freeAiPipeline;
-  if(freeAiLoadPromise)return freeAiLoadPromise;
-  freeAiLoadPromise=(async()=>{
-    aiStatus('Pulsuz model yüklənir…','','İlk istifadədə təxminən 180 MB yüklənə bilər. Səhifəni bağlamayın.');
-    const {pipeline,env}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1');
-    env.allowLocalModels=false;
-    env.useBrowserCache=true;
-    // Model assets (config.json, tokenizer.json and ONNX graph) are stored
-    // inside the q4/ directory in this repository, not at the repository root.
-    // Route every model-file request to that directory.
-    env.remotePathTemplate='{model}/resolve/{revision}/q4/';
-    try{env.backends.onnx.wasm.numThreads=1;}catch(_e){}
-    const onProgress=(p)=>{
-      if(p && typeof p.progress==='number'){
-        aiStatus('Model yüklənir…','','Yüklənmə: '+Math.round(p.progress)+'%');
-      }
-    };
-    // Model kartının rəsmi nümunəsi: q4 variantını dtype ilə seçmək kifayətdir.
-    // Kitabxana config, tokenizer və ONNX fayllarının yollarını özü müəyyən edir.
-    freeAiPipeline=await pipeline('text-classification',FREE_AI_MODEL,{
-      dtype:'q4',
-      device:'wasm',
-      progress_callback:onProgress
-    });
-    return freeAiPipeline;
+async function getTransformersRuntime(){
+  if(transformersRuntime)return transformersRuntime;
+  const runtime=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1');
+  runtime.env.allowLocalModels=false;
+  runtime.env.useBrowserCache=true;
+  try{runtime.env.backends.onnx.wasm.numThreads=1;}catch(_e){}
+  defaultRemotePathTemplate=runtime.env.remotePathTemplate;
+  transformersRuntime=runtime;
+  return runtime;
+}
+async function getFirstAiPipeline(){
+  if(freeAiPipeline1)return freeAiPipeline1;
+  if(freeAiLoadPromise1)return freeAiLoadPromise1;
+  freeAiLoadPromise1=(async()=>{
+    aiStatus('Birinci model yüklənir…','','İlk modelin faylları yüklənir. Səhifəni bağlamayın.');
+    const {pipeline,env}=await getTransformersRuntime();
+    const previousPath=env.remotePathTemplate;
+    try{
+      // This repository stores all model assets in its q4/ subfolder.
+      env.remotePathTemplate='{model}/resolve/{revision}/q4/';
+      freeAiPipeline1=await pipeline('text-classification',FREE_AI_MODEL_1,{
+        dtype:'q4',device:'wasm',
+        progress_callback:p=>{
+          if(p && typeof p.progress==='number')
+            aiStatus('Birinci model yüklənir…','','Yüklənmə: '+Math.round(p.progress)+'%');
+        }
+      });
+    }finally{
+      env.remotePathTemplate=previousPath;
+    }
+    return freeAiPipeline1;
   })();
-  try{return await freeAiLoadPromise;}catch(e){freeAiLoadPromise=null;throw e;}
+  try{return await freeAiLoadPromise1;}catch(e){freeAiLoadPromise1=null;throw e;}
+}
+async function getSecondAiPipeline(){
+  if(freeAiPipeline2)return freeAiPipeline2;
+  if(freeAiLoadPromise2)return freeAiLoadPromise2;
+  freeAiLoadPromise2=(async()=>{
+    aiStatus('İkinci model yüklənir…','','TMR modeli ilk istifadədə əlavə təxminən 212 MB ONNX faylı yükləyə bilər.');
+    const {pipeline,env}=await getTransformersRuntime();
+    const previousPath=env.remotePathTemplate;
+    try{
+      // This ONNX model uses the standard Hugging Face repository layout.
+      env.remotePathTemplate=defaultRemotePathTemplate;
+      freeAiPipeline2=await pipeline('text-classification',FREE_AI_MODEL_2,{
+        dtype:'q4',device:'wasm',
+        progress_callback:p=>{
+          if(p && typeof p.progress==='number')
+            aiStatus('İkinci model yüklənir…','','Yüklənmə: '+Math.round(p.progress)+'%');
+        }
+      });
+    }finally{
+      env.remotePathTemplate=previousPath;
+    }
+    return freeAiPipeline2;
+  })();
+  try{return await freeAiLoadPromise2;}catch(e){freeAiLoadPromise2=null;throw e;}
+}
+async function scoreWithModel(detector,chunks,modelName,progressLabel){
+  const scores=[];
+  for(let i=0;i<chunks.length;i++){
+    aiStatus(progressLabel,'','Hissə '+(i+1)+' / '+chunks.length+' təhlil edilir…');
+    const raw=await detector(chunks[i]);
+    const item=Array.isArray(raw)?raw[0]:raw;
+    if(!item || typeof item.label!=='string' || typeof item.score!=='number')
+      throw new Error(modelName+': model tanınmayan nəticə qaytardı.');
+    let label=item.label.toLowerCase();
+    if(/^label_\d+$/.test(label)){
+      const idx=label.slice(6);
+      const mapped=detector.model?.config?.id2label?.[idx];
+      if(mapped)label=String(mapped).toLowerCase();
+    }
+    let aiScore;
+    if(label.includes('human'))aiScore=1-item.score;
+    else if(label==='ai' || label.includes('generated') || label.includes('chatgpt'))aiScore=item.score;
+    else throw new Error(modelName+': sinif adı tanınmadı: '+item.label);
+    scores.push({aiScore,chars:chunks[i].length,label:item.label,confidence:item.score});
+  }
+  const total=scores.reduce((a,x)=>a+x.chars,0);
+  const mean=scores.reduce((a,x)=>a+x.aiScore*x.chars,0)/total;
+  return {model:modelName,ai_like_score:Math.round(mean*100),raw_score:mean,chunks:scores};
 }
 async function runFreeAiDetection(){
   const text=$('textinput').value.trim();
@@ -98,40 +156,36 @@ async function runFreeAiDetection(){
   const lang=$('aiLanguage').value;
   const btn=$('aiLocalDetect');btn.disabled=true;
   try{
-    const detector=await getFreeAiPipeline();
     const chunks=splitForModel(text);
-    const scores=[];
-    for(let i=0;i<chunks.length;i++){
-      aiStatus('Mətn təhlil edilir…','','Hissə '+(i+1)+' / '+chunks.length);
-      const raw=await detector(chunks[i]);
-      const item=Array.isArray(raw)?raw[0]:raw;
-      if(!item || typeof item.label!=='string' || typeof item.score!=='number')
-        throw new Error('Model tanınmayan nəticə qaytardı.');
-      let label=item.label.toLowerCase();
-      if(/^label_\d+$/.test(label)){
-        const idx=label.slice(6);
-        const mapped=detector.model?.config?.id2label?.[idx];
-        if(mapped)label=String(mapped).toLowerCase();
-      }
-      let aiScore;
-      if(label.includes('human'))aiScore=1-item.score;
-      else if(label==='ai' || label.includes('chatgpt') || label.includes('generated'))aiScore=item.score;
-      else throw new Error('Modelin sinif adları tanınmadı: '+item.label);
-      scores.push({aiScore,chars:chunks[i].length,label:item.label,confidence:item.score});
+    const first=await getFirstAiPipeline();
+    const firstResult=await scoreWithModel(first,chunks,FREE_AI_MODEL_1,'Birinci model');
+    const second=await getSecondAiPipeline();
+    const secondResult=await scoreWithModel(second,chunks,FREE_AI_MODEL_2,'İkinci model');
+    const difference=Math.abs(firstResult.ai_like_score-secondResult.ai_like_score);
+    let verdict,kind;
+    if(difference>=25){
+      verdict='Modellər arasında fikir ayrılığı var';kind='err';
+    }else if(firstResult.ai_like_score>=65 && secondResult.ai_like_score>=65){
+      verdict='Hər iki model AI mətninə uyğun siqnal verir';kind='err';
+    }else if(firstResult.ai_like_score<=35 && secondResult.ai_like_score<=35){
+      verdict='Hər iki model insan yazısına uyğun siqnal verir';kind='ok';
+    }else{
+      verdict='Nəticə qeyri-müəyyəndir';kind='';
     }
-    const total=scores.reduce((a,x)=>a+x.chars,0);
-    const mean=scores.reduce((a,x)=>a+x.aiScore*x.chars,0)/total;
-    const pct=Math.round(mean*100);
-    let verdict='Nəticə qeyri-müəyyəndir';
-    if(mean>=0.65)verdict='AI tərəfindən yaradılmış mətnə uyğun siqnal';
-    else if(mean<=0.35)verdict='İnsan yazısına uyğun siqnal';
     const warning=lang==='az'
-      ? 'Azərbaycan dili üçün bu model təlim və qiymətləndirmə məlumatı təqdim etmir. Nəticə yalnız eksperimental göstəricidir və qərar üçün istifadə edilməməlidir.'
-      : 'İngilis dili modelin sınaq məlumatlarına daxildir, lakin nəticə müəllifliyi sübut etmir və səhv təsnifat mümkündür.';
-    aiStatus(verdict,mean>=0.65?'err':mean<=0.35?'ok':'',
-      'Model siqnalı: '+pct+'% · Mətn hissələrinin sayı: '+chunks.length+' · '+warning,
-      {model:FREE_AI_MODEL,language:lang,ai_like_score:pct,calibrated_probability:false,chunks:scores,warning,
-       privacy:'Mətn bu brauzerdə təhlil olunur; mətnin özü API serverinə göndərilmir.'});
+      ? 'Hər iki model əsasən ingilis dili üçün nəzərdə tutulub. Azərbaycan dili nəticələri etibarlı hesab edilə bilməz.'
+      : 'Hər iki model ingilis dili üçün nəzərdə tutulub. Faizlər model siqnallarıdır, kalibrlənmiş müəlliflik ehtimalı deyil.';
+    const summary='Model 1 (Multilingual detector): '+firstResult.ai_like_score+'% · Model 2 (TMR): '+secondResult.ai_like_score+'% · Fərq: '+difference+' faiz bəndi. '+warning;
+    aiStatus(verdict,kind,summary,{
+      language:lang,
+      first_model:firstResult,
+      second_model:secondResult,
+      difference_percentage_points:difference,
+      combined_verdict:verdict,
+      calibrated_probability:false,
+      privacy:'Mətn yalnız brauzerdə təhlil olunur; mətnin özü tətbiqin API serverinə göndərilmir.',
+      limitations:'Model nəticələri müəllifliyi sübut etmir. TMR modelinin dəqiqliyi onun RAID sınaq toplusunda göstərilən nəticələrə əsaslanır; bu nəticələr bütün janr və mətnlərə zəmanət vermir.'
+    });
   }catch(e){
     aiStatus('AI analizi baş tutmadı','err',e.message+' İnternet bağlantısını yoxlayıb yenidən cəhd edin.');
   }finally{btn.disabled=false;}
