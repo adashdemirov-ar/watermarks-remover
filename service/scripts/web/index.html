@@ -160,49 +160,52 @@ async function getThirdAiPipeline(){
   if(freeAiPipeline3)return freeAiPipeline3;
   if(freeAiLoadPromise3)return freeAiLoadPromise3;
   freeAiLoadPromise3=(async()=>{
-    aiStatus('Üçüncü model yüklənir…','','GPTTrace Ettin-150M modelinin ONNX faylı təxminən 151 MB-dır. İlk yükləmədə gözləyin.');
-    const {pipeline,env}=await getTransformersRuntime();
-    // The model card documents the default Transformers.js text-classification
-    // pipeline. Do not force q4: this repository provides the int8 model_quantized.onnx.
-    freeAiPipeline3=await pipeline('text-classification',FREE_AI_MODEL_3,{
-      device:'wasm',
-      progress_callback:p=>{
-        if(p && typeof p.progress==='number')
-          aiStatus('Üçüncü model yüklənir…','','Yüklənmə: '+Math.round(p.progress)+'%');
-      }
-    });
+    aiStatus('Üçüncü model yüklənir…','','GPTTrace üçün Ettin-150M tokenizer və ONNX Runtime hazırlanır.');
+    const {AutoTokenizer}=await getTransformersRuntime();
+    // GPTTrace is based on Ettin-150M. Load the tokenizer from the base
+    // repository; this avoids asking the GPTTrace repository for config.json.
+    const tokenizer=await AutoTokenizer.from_pretrained('jhu-clsp/ettin-encoder-150m');
+    aiStatus('GPTTrace ONNX modeli yüklənir…','','İlk istifadədə təxminən 151 MB model faylı endirilir.');
+    const ort=await import('https://cdn.jsdelivr.net/npm/onnxruntime-web@1.21.0/dist/ort.min.mjs');
+    try{ort.env.wasm.numThreads=1;}catch(_e){}
+    const modelUrl='https://huggingface.co/'+FREE_AI_MODEL_3+'/resolve/main/onnx/model_quantized.onnx';
+    const session=await ort.InferenceSession.create(modelUrl,{executionProviders:['wasm']});
+    freeAiPipeline3={tokenizer,ort,session};
     return freeAiPipeline3;
   })();
-  try{return await freeAiLoadPromise3;}catch(e){freeAiLoadPromise3=null;throw e;}
+  try{return await freeAiLoadPromise3;}catch(e){freeAiLoadPromise3=null;freeAiPipeline3=null;throw e;}
 }
 async function scoreWithGPTTrace(detector,textChunks){
   const scores=[];
-  const id2label=detector.model?.config?.id2label||{};
   for(let i=0;i<textChunks.length;i++){
     aiStatus('GPTTrace təhlil edir…','','Hissə '+(i+1)+' / '+textChunks.length+' təhlil edilir…');
-    const raw=await detector(normalizeForGPTTrace(textChunks[i]),{top_k:null});
-    const list=Array.isArray(raw?.[0])?raw[0]:raw;
-    if(!Array.isArray(list) || list.length<2)
-      throw new Error('GPTTrace iki sinif üzrə nəticə qaytarmadı.');
-    let aiItem=null,humanItem=null;
-    for(const item of list){
-      const label=String(item.label||'').toLowerCase();
-      const mapped=String(id2label[label.match(/label_(\d+)/)?.[1]||'']||'').toLowerCase();
-      const combined=label+' '+mapped;
-      if(combined.includes('machine')||combined.includes('artificial')||combined.includes('generated')||combined==='ai'||combined.includes(' ai ')){
-        aiItem=item;
-      }else if(combined.includes('human')){
-        humanItem=item;
-      }else if(label==='label_1'){
-        aiItem=item;
-      }else if(label==='label_0'){
-        humanItem=item;
+    const normalized=normalizeForGPTTrace(textChunks[i]);
+    const encoded=await detector.tokenizer(normalized,{
+      truncation:true,max_length:512,padding:true
+    });
+    const ids=BigInt64Array.from(Array.from(encoded.input_ids.data),v=>BigInt(v));
+    const dims=encoded.input_ids.dims||[1,ids.length];
+    const feeds={};
+    for(const name of detector.session.inputNames){
+      if(name.toLowerCase().includes('mask')){
+        const maskSource=encoded.attention_mask?.data;
+        const mask=maskSource
+          ? BigInt64Array.from(Array.from(maskSource),v=>BigInt(v))
+          : BigInt64Array.from({length:ids.length},()=>1n);
+        feeds[name]=new detector.ort.Tensor('int64',mask,dims);
+      }else{
+        feeds[name]=new detector.ort.Tensor('int64',ids,dims);
       }
     }
-    if(!aiItem || !humanItem || typeof aiItem.score!=='number')
-      throw new Error('GPTTrace sinif etiketləri tanınmadı: '+list.map(x=>x.label).join(', '));
+    const output=await detector.session.run(feeds);
+    const logits=output[detector.session.outputNames[0]]?.data;
+    if(!logits || logits.length<2)
+      throw new Error('GPTTrace ONNX modeli iki logit qaytarmadı.');
+    const human=Number(logits[0]), ai=Number(logits[1]);
+    const delta=ai-human;
+    const aiScore=delta>=0?1/(1+Math.exp(-delta)):Math.exp(delta)/(1+Math.exp(delta));
     const chars=textChunks[i].length;
-    scores.push({aiScore:aiItem.score,chars,aiLabel:aiItem.label,humanLabel:humanItem.label});
+    scores.push({aiScore,chars,humanLogit:human,aiLogit:ai});
   }
   const total=scores.reduce((a,x)=>a+x.chars,0);
   const mean=scores.reduce((a,x)=>a+x.aiScore*x.chars,0)/total;
