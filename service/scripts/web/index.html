@@ -70,6 +70,10 @@ async function getFreeAiPipeline(){
     const {pipeline,env}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1');
     env.allowLocalModels=false;
     env.useBrowserCache=true;
+    // Model assets (config.json, tokenizer.json and ONNX graph) are stored
+    // inside the q4/ directory in this repository, not at the repository root.
+    // Route every model-file request to that directory.
+    env.remotePathTemplate='{model}/resolve/{revision}/q4/';
     try{env.backends.onnx.wasm.numThreads=1;}catch(_e){}
     const onProgress=(p)=>{
       if(p && typeof p.progress==='number'){
